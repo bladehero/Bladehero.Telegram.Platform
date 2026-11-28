@@ -752,6 +752,11 @@ public sealed partial class FakeBotApi
             return HubKeys();
         }
 
+        if (request.RequestUri.AbsolutePath == DelegateSignInFormat.RedeemPath && request.Method == HttpMethod.Post)
+        {
+            return await RedeemSignInCodeAsync(request, token);
+        }
+
         if (!request.RequestUri.AbsolutePath.StartsWith(MethodPathPrefix, StringComparison.Ordinal))
         {
             return Respond(new BotApiError(401, "Unauthorized"));

@@ -488,6 +488,11 @@ public sealed partial class TelegramTestHost : IAsyncDisposable
         services.AddHttpClient(HubPassFormat.KeysClient).ConfigurePrimaryHttpMessageHandler(() => api.CreateHandler());
         services.AddSingleton(new HubKeysAddress(new Uri(new Uri(FakeBotApi.HubIssuer), HubPassFormat.KeysPath)));
 
+        // The one sign-in's redeem, for an app that signs people in through a delegate: the fake answers it.
+        services
+            .AddHttpClient(DelegateSignInFormat.RedeemClient)
+            .ConfigurePrimaryHttpMessageHandler(() => api.CreateHandler());
+
         // Added last, so the app's ClearProviders can't remove it, with a rule its own filters can't override.
         services.AddSingleton<ILoggerProvider>(errors.Logs);
         services.Configure<LoggerFilterOptions>(options =>

@@ -39,7 +39,8 @@ No registration, no routing table: drop the class in a scanned assembly.
   [logs](#logs) · [history](#read-the-history) · [chat](#chat-with-it) · [taps](#tap-buttons) ·
   [files](#send-and-read-files) · [groups](#groups-and-privacy) · [waits](#wait-for-later-messages) ·
   [races](#stage-a-race) · [fake Telegram](#check-and-fail-telegram) · [production apps](#test-a-production-app)
-- [Behind a hub](#behind-a-hub): [passes between apps](#calling-another-app-with-a-pass), [passes for a person](#passes-for-a-person)
+- [Behind a hub](#behind-a-hub): [passes between apps](#calling-another-app-with-a-pass), [passes for a person](#passes-for-a-person),
+  [one sign-in](#one-sign-in-through-a-delegate)
 - [Samples](#samples)
 - [Upgrading](#upgrading)
 
@@ -1668,6 +1669,56 @@ callee; for the delegate, `Api.HubSlug = "home"`, `Api.GrantPersonPass(123, "gym
 `Api.DescribeHubApp("gym", "Gym", "https://gym.example", scopes)`. `Api.HubDelegates` is `["home"]` by default; with
 `HubSlug` outside it, the fake refuses a person as the hub does.
 
+### One sign-in through a delegate
+
+A person signed in at the delegate (Family) is signed in to the app too, by one redirect hop: inside Family's frame
+the app's sign-in page starts it by itself, and opened directly it is a «Войти через Family» link beside QR.
+
+```csharp
+services.AddDelegateSignIn(configuration.GetSection("DelegateSignIn"));   // Receiving.Background
+
+app.MapDelegateSignIn(
+    signIn: async (person, http, cancellationToken) =>
+    {
+        // person.TelegramId, person.Via ("home"): check the app's own list, name the person from it, and sign them
+        // in with the cookie a QR sign-in gives.
+        if (!telegram.Allows(person.TelegramId)) return false;
+        await http.SignInPersonAsync(/* … */);
+        return true;
+    },
+    signOut: http => http.SignOutPersonAsync()
+);
+```
+
+| Setting (`DelegateSignIn:`) | |
+|---|---|
+| `Site` | The delegate's public origin, `https://family.dermenzhi.dev`: the browser goes there |
+| `Url` | The delegate inside the network, `http://family:8080`: codes are redeemed there |
+| `Delegate` | The delegate's hub slug, `home` |
+| `StateLifetime` | How long a started sign-in may take: 10 minutes, the most |
+| `App` | This app's hub slug: the slug in the bot's token unless set |
+
+Both URLs blank is off (`DelegateSignInOptions.IsOn`); one alone stops the start. The hub grants the scope:
+`Hub__Grants__<app>__home=signin`. The routes, all open (`DelegateSignIn` has the paths and names):
+
+- `GET /api/auth/family?return=/path` keeps a fresh 32-byte state and the return path in `__Host-<app>-family`
+  (Data Protection, HttpOnly, Secure, `SameSite=Lax`, 10 minutes) and answers 302 to
+  `<Site>/sso/authorize?app=<slug>&state=<state>`. A return path that doesn't start with one `/`, holds `//`, a
+  backslash or a control character, is 2048 characters or more, leaves the origin, or is `/login` or under `/api`
+  becomes `/`.
+- `GET /api/auth/family/callback?code=…&state=…` reads and deletes the cookie, compares the state in fixed time,
+  redeems the code (`POST <Url>/internal/sso/redeem {code, state}` with the app's hub pass for `home`, no redirects, no
+  proxy, 5 s), calls `signIn` with the person, and answers 302 to the return path. Any failure, an `error` from the
+  delegate or `false` from `signIn` included, is 302 to `/login?family=failed`, which never starts the hop by itself.
+- `GET /api/auth/family/signout` takes only `Sec-Fetch-Site: same-site` or `same-origin` with `Sec-Fetch-Dest: iframe`
+  (else 403), calls `signOut` and answers 200 with an empty page: Family's «Выйти» loads it in a hidden frame.
+
+Logs name the outcome, never a code or a state.
+
+**In component tests** `TelegramTestHost` sends the redeem to the fake: take the `state` from the start's redirect,
+then `Api.IssueSignInCode(person, state)` gives a code it redeems once, for that state, with the pass it grants the app
+(`signin` at `home`). A callee whose test token isn't a hub key sets `DelegateSignIn:App`.
+
 ## Samples
 
 - [`Sandbox`](src/Bladehero.Telegram.Platform.Sandbox): a long-polling coffee shop, composed in one `AddCoffeeShop` that
@@ -1826,6 +1877,12 @@ optionally, `Telegram:SecretToken`.
   when false, so a manifest without it is the one sent before). A callee opts in with `HubPassOptions.People`; until it
   does, person passes are refused as before. A delegate gets `ITelegramHubPersonPasses` from `AddTelegramHubPasses()`.
 - A hub pass from a delegate (`HubPassOptions.Delegates`, `home` by default) that names no person is now refused.
+
+### To 10.9
+
+- New: [one sign-in through a delegate](#one-sign-in-through-a-delegate): `AddDelegateSignIn` and `MapDelegateSignIn`,
+  off until `DelegateSignIn:Site` and `Url` are set, and `FakeBotApi.IssueSignInCode` for tests. Nothing changes for
+  an app that doesn't call them.
 
 ## License
 
