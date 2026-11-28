@@ -11,7 +11,9 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Telegram.Bot;
 
 namespace Bladehero.Telegram.Platform.Testing.Tests;
@@ -145,6 +147,65 @@ public sealed class DelegateSignInTests : IAsyncLifetime
         logs.Lines.Should().Contain(line => line.Contains("signed in", StringComparison.Ordinal));
         logs.Lines.Should().NotContain(line => line.Contains(code, StringComparison.Ordinal));
         logs.Lines.Should().NotContain(line => line.Contains(state, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task PastTheLimitFromOneAddress_TheCallbackShouldRefuse_WithoutRedeeming()
+    {
+        // Arrange: the minute's callbacks used up by junk.
+        for (var junk = 0; junk < DelegateSignIn.CallbacksPerMinute; junk++)
+        {
+            using var refused = await _gym.CallbackAsync(cookie: null, "state", "code");
+            ShouldHaveFailed(refused);
+        }
+
+        var (cookie, state) = await _gym.StartAsync("/week");
+
+        // Act
+        using var back = await _gym.CallbackAsync(cookie, state, _hub.IssueSignInCode(Nick, state));
+
+        // Assert
+        ShouldHaveFailed(back);
+        _gym.SignedIn.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task WithoutABot_TheAppShouldBuildInDevelopment_WithTheOneSignInOff()
+    {
+        // Arrange: the settings set, but no bot, so no hub key; Development validates every service when built.
+        var builder = WebApplication.CreateSlimBuilder(
+            new WebApplicationOptions { EnvironmentName = Environments.Development }
+        );
+        builder.WebHost.UseTestServer();
+        builder.Host.UseDefaultServiceProvider(options =>
+        {
+            options.ValidateOnBuild = true;
+            options.ValidateScopes = true;
+        });
+        builder.Logging.ClearProviders();
+        builder.Configuration.AddInMemoryCollection(
+            new Dictionary<string, string?>
+            {
+                ["DelegateSignIn:Site"] = "https://family.test",
+                ["DelegateSignIn:Url"] = "http://family:8080",
+                ["DelegateSignIn:App"] = "gym",
+            }
+        );
+        builder.Services.AddDelegateSignIn(builder.Configuration.GetSection("DelegateSignIn"));
+        builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
+
+        // Act
+        await using var app = builder.Build();
+        app.MapDelegateSignIn((_, _, _) => Task.FromResult(true), _ => Task.CompletedTask);
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        using var start = await client.GetAsync($"{DelegateSignIn.StartPath}?{DelegateSignIn.ReturnParameter}=%2F");
+        using var back = await client.GetAsync($"{DelegateSignIn.CallbackPath}?code=code&state=state");
+
+        // Assert
+        app.Services.GetRequiredService<IOptions<DelegateSignInOptions>>().Value.IsOn.Should().BeFalse();
+        start.Headers.Location!.OriginalString.Should().Be(DelegateSignIn.FailedPath);
+        back.Headers.Location!.OriginalString.Should().Be(DelegateSignIn.FailedPath);
     }
 
     [Theory]

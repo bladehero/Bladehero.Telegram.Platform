@@ -1698,8 +1698,9 @@ app.MapDelegateSignIn(
 | `StateLifetime` | How long a started sign-in may take: 10 minutes, the most |
 | `App` | This app's hub slug: the slug in the bot's token unless set |
 
-Both URLs blank is off (`DelegateSignInOptions.IsOn`); one alone stops the start. The hub grants the scope:
-`Hub__Grants__<app>__home=signin`. The routes, all open (`DelegateSignIn` has the paths and names):
+Both URLs blank is off (`DelegateSignInOptions.IsOn`); one alone stops the start. An app without a bot (no hub key) has
+it off whatever the settings say, and still builds, so it may call `AddDelegateSignIn` either way. The hub grants the
+scope: `Hub__Grants__<app>__home=signin`. The routes, all open (`DelegateSignIn` has the paths and names):
 
 - `GET /api/auth/family?return=/path` keeps a fresh 32-byte state and the return path in `__Host-<app>-family`
   (Data Protection, HttpOnly, Secure, `SameSite=Lax`, 10 minutes) and answers 302 to
@@ -1710,6 +1711,8 @@ Both URLs blank is off (`DelegateSignInOptions.IsOn`); one alone stops the start
   redeems the code (`POST <Url>/internal/sso/redeem {code, state}` with the app's hub pass for `home`, no redirects, no
   proxy, 5 s), calls `signIn` with the person, and answers 302 to the return path. Any failure, an `error` from the
   delegate or `false` from `signIn` included, is 302 to `/login?family=failed`, which never starts the hop by itself.
+  One address (an IPv6 one by its /64) gets 20 callbacks a minute (`DelegateSignIn.CallbacksPerMinute`), counted by the
+  route itself; past that it is the same 302, with no redeem.
 - `GET /api/auth/family/signout` takes only a `Referer` (or `Origin`) on the delegate's `Site` and, from a browser that
   sends `Sec-Fetch-*`, `Sec-Fetch-Site: same-site` or `same-origin` with `Sec-Fetch-Dest: iframe` (else 403), calls
   `signOut` and answers 200 with an empty page: Family's «Выйти» loads it in a hidden frame
@@ -1886,8 +1889,8 @@ optionally, `Telegram:SecretToken`.
 ### To 10.9
 
 - New: [one sign-in through a delegate](#one-sign-in-through-a-delegate): `AddDelegateSignIn` and `MapDelegateSignIn`,
-  off until `DelegateSignIn:Site` and `Url` are set, and `FakeBotApi.IssueSignInCode` for tests. Nothing changes for
-  an app that doesn't call them.
+  off until `DelegateSignIn:Site` and `Url` are set and always without a bot, and `FakeBotApi.IssueSignInCode` for
+  tests. Nothing changes for an app that doesn't call them.
 
 ## License
 

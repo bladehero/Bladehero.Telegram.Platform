@@ -26,6 +26,12 @@ public static class DelegateSignIn
     /// <summary>Where the app's browser lands after any failure: its sign-in page, which doesn't start the hop again.</summary>
     public const string FailedPath = "/login?family=failed";
 
+    /// <summary>
+    /// How many callbacks one address may make in a minute (an IPv6 address by its /64); past that the callback lands on
+    /// <see cref="FailedPath"/> without redeeming, so no one can push redeems at the delegate in a loop.
+    /// </summary>
+    public const int CallbacksPerMinute = 20;
+
     /// <summary>The scope the hub grants an app at the delegate, so its pass may redeem a code.</summary>
     public const string Scope = DelegateSignInFormat.Scope;
 

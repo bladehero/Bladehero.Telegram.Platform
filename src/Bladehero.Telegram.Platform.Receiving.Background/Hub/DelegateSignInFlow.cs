@@ -1,9 +1,12 @@
 using System.Buffers.Text;
+using System.Net;
 using System.Net.Http.Json;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
@@ -22,7 +25,7 @@ internal sealed class DelegateSignInFlow(
     IHttpClientFactory clients,
     TimeProvider time,
     ILogger<DelegateSignInFlow> logger
-)
+) : IDisposable
 {
     public const int MostReturnLength = 2048;
     public static readonly TimeSpan RedeemTimeout = TimeSpan.FromSeconds(5);
@@ -35,6 +38,22 @@ internal sealed class DelegateSignInFlow(
 
     private readonly IDataProtector _protector = protection.CreateProtector(Purpose);
 
+    // Counted here, not by the app's rate limiter, so every app gets it and none can forget UseRateLimiter.
+    private readonly PartitionedRateLimiter<HttpContext> _callbacks = PartitionedRateLimiter.Create<
+        HttpContext,
+        string
+    >(http =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            AddressOf(http),
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = DelegateSignIn.CallbacksPerMinute,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+            }
+        )
+    );
+
     public Task StartAsync(HttpContext http)
     {
         NoStore(http);
@@ -44,7 +63,7 @@ internal sealed class DelegateSignInFlow(
             logger.LogWarning(
                 "Sign-in through {Delegate} was asked for, but it isn't set up: {Missing}",
                 settings.Delegate,
-                settings.IsOn ? "no app slug (DelegateSignIn:App)" : "no Site and Url"
+                settings.IsOn ? "no app slug (DelegateSignIn:App)" : "no Site and Url, or no bot"
             );
             return FailAsync(http);
         }
@@ -74,6 +93,13 @@ internal sealed class DelegateSignInFlow(
     {
         NoStore(http);
         var settings = options.CurrentValue;
+        using var lease = _callbacks.AttemptAcquire(http);
+        if (!lease.IsAcquired)
+        {
+            await FailAsync(http, settings, "too many callbacks from this address");
+            return;
+        }
+
         if (AppOf(settings) is not { } app)
         {
             await FailAsync(http, settings, "no app slug (DelegateSignIn:App)");
@@ -210,6 +236,31 @@ internal sealed class DelegateSignInFlow(
 
     private string? AppOf(DelegateSignInOptions settings) =>
         string.IsNullOrWhiteSpace(settings.App) ? TelegramHubClient.SlugOf(bot.Value.Token ?? "") : settings.App;
+
+    public void Dispose() => _callbacks.Dispose();
+
+    // The client's address, as the app's forwarded headers left it; an IPv6 one by its /64, which one home gets whole.
+    private static string AddressOf(HttpContext http)
+    {
+        if (http.Connection.RemoteIpAddress is not { } address)
+        {
+            return "";
+        }
+
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        if (address.AddressFamily != AddressFamily.InterNetworkV6)
+        {
+            return address.ToString();
+        }
+
+        var bytes = address.GetAddressBytes();
+        Array.Clear(bytes, 8, bytes.Length - 8);
+        return $"{new IPAddress(bytes)}/64";
+    }
 
     private static string CookieName(string app) => $"__Host-{app}-family";
 

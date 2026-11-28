@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Telegram.Bot;
 
 namespace Bladehero.Telegram.Platform.Hub;
 
@@ -19,12 +20,13 @@ public static class DelegateSignInExtensions
     /// Registers the one sign-in with <paramref name="configuration"/>'s settings, <c>DelegateSignIn</c>:
     /// <c>Site</c> (<c>https://family.dermenzhi.dev</c>), <c>Url</c> (<c>http://family:8080</c>), <c>Delegate</c>
     /// (<c>home</c>), <c>StateLifetime</c> (10 minutes) and <c>App</c> (the slug in the bot's token). Both URLs blank is
-    /// off; one of them alone stops the start.
+    /// off; one of them alone stops the start. With no bot registered (no <c>ITelegramBotClient</c>, so no hub key) it is
+    /// off too, whatever the settings say, and the app still builds.
     /// </summary>
     /// <remarks>
-    /// Codes are redeemed on a client of its own with the app's hub pass for the delegate (<c>AddHubPass</c>, scope
-    /// <c>signin</c>, which the hub's env grants: <c>Hub__Grants__&lt;app&gt;__home=signin</c>), following no redirect,
-    /// using no proxy, and giving up after 5 seconds. The state cookie is protected with the app's Data Protection keys.
+    /// Codes are redeemed on a client of its own with the app's hub pass for the delegate (scope <c>signin</c>, which the
+    /// hub's env grants: <c>Hub__Grants__&lt;app&gt;__home=signin</c>), following no redirect, using no proxy, and giving
+    /// up after 5 seconds. The state cookie is protected with the app's Data Protection keys.
     /// Map the routes with <see cref="MapDelegateSignIn"/>.
     /// <para>
     /// The callback's URL carries a code and a state, so ASP.NET Core's request lines
@@ -51,6 +53,18 @@ public static class DelegateSignInExtensions
             options.Configure(configure);
         }
 
+        // Without a bot there is no hub key, so no pass to redeem a code with: the one sign-in is off, as if both URLs
+        // were blank, and the app builds and runs without it.
+        options.PostConfigure<IServiceProviderIsService>(
+            (settings, known) =>
+            {
+                if (!known.IsService(typeof(ITelegramBotClient)))
+                {
+                    settings.Site = null;
+                    settings.Url = null;
+                }
+            }
+        );
         options.ValidateOnStart();
         services.TryAddEnumerable(
             ServiceDescriptor.Singleton<IValidateOptions<DelegateSignInOptions>, DelegateSignInOptionsCheck>()
@@ -75,10 +89,11 @@ public static class DelegateSignInExtensions
             .ConfigurePrimaryHttpMessageHandler(() =>
                 new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false }
             )
-            .AddHubPass(
-                string.IsNullOrWhiteSpace(registered.Delegate) ? "home" : registered.Delegate,
-                [DelegateSignInFormat.Scope]
-            );
+            .AddHttpMessageHandler(provider => new DelegateSignInPassHandler(
+                provider.GetRequiredService<DelegateSignInPasses>(),
+                string.IsNullOrWhiteSpace(registered.Delegate) ? "home" : registered.Delegate
+            ));
+        services.TryAddSingleton(provider => new DelegateSignInPasses(provider));
         services.TryAddSingleton<DelegateSignInFlow>();
         services.TryAddEnumerable(
             ServiceDescriptor.Singleton<IPostConfigureOptions<LoggerFilterOptions>>(
@@ -101,6 +116,11 @@ public static class DelegateSignInExtensions
     /// same cookie a QR sign-in gives, then answers <c>true</c>; <c>false</c> refuses them. Every failure, a refusal
     /// included, lands on <c>/login?family=failed</c>, which never starts the hop by itself. Success lands on the
     /// <c>return</c> path the start was given, when it is one of this app's pages, else on <c>/</c>.
+    /// </para>
+    /// <para>
+    /// The callback takes at most <see cref="DelegateSignIn.CallbacksPerMinute"/> a minute from one address (an IPv6
+    /// address by its /64, after the app's forwarded headers), counted by the routes themselves, so no rate limiter of the
+    /// app's is needed; past that it lands on <c>/login?family=failed</c> without asking the delegate.
     /// </para>
     /// <para>
     /// The sign-out takes only a request whose <c>Referer</c> (or <c>Origin</c>) is on the delegate's <c>Site</c> and,
