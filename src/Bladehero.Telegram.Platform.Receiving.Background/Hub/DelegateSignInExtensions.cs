@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Bladehero.Telegram.Platform.Hub;
@@ -25,6 +26,11 @@ public static class DelegateSignInExtensions
     /// <c>signin</c>, which the hub's env grants: <c>Hub__Grants__&lt;app&gt;__home=signin</c>), following no redirect,
     /// using no proxy, and giving up after 5 seconds. The state cookie is protected with the app's Data Protection keys.
     /// Map the routes with <see cref="MapDelegateSignIn"/>.
+    /// <para>
+    /// The callback's URL carries a code and a state, so ASP.NET Core's request lines
+    /// (<c>Microsoft.AspNetCore.Hosting.Diagnostics</c>, which write a URL with its query) stay at Warning in the whole
+    /// app, whatever its logging configuration says.
+    /// </para>
     /// </remarks>
     /// <param name="services">The app's services.</param>
     /// <param name="configuration">The settings' section, such as <c>configuration.GetSection("DelegateSignIn")</c>.</param>
@@ -74,6 +80,11 @@ public static class DelegateSignInExtensions
                 [DelegateSignInFormat.Scope]
             );
         services.TryAddSingleton<DelegateSignInFlow>();
+        services.TryAddEnumerable(
+            ServiceDescriptor.Singleton<IPostConfigureOptions<LoggerFilterOptions>>(
+                new QuietRequestLines("Microsoft.AspNetCore.Hosting.Diagnostics")
+            )
+        );
 
         return services;
     }
@@ -92,9 +103,10 @@ public static class DelegateSignInExtensions
     /// <c>return</c> path the start was given, when it is one of this app's pages, else on <c>/</c>.
     /// </para>
     /// <para>
-    /// The sign-out takes only a request whose <c>Sec-Fetch-Site</c> is <c>same-site</c> or <c>same-origin</c> and whose
-    /// <c>Sec-Fetch-Dest</c> is <c>iframe</c> (else 403), calls <paramref name="signOut"/>, and answers 200 with an empty
-    /// page.
+    /// The sign-out takes only a request whose <c>Referer</c> (or <c>Origin</c>) is on the delegate's <c>Site</c> and,
+    /// from a browser that sends <c>Sec-Fetch-Site</c>, whose <c>Sec-Fetch-Site</c> is <c>same-site</c> or
+    /// <c>same-origin</c> and whose <c>Sec-Fetch-Dest</c> is <c>iframe</c> (else 403); it calls
+    /// <paramref name="signOut"/> and answers 200 with an empty page.
     /// </para>
     /// </remarks>
     /// <param name="endpoints">The app.</param>

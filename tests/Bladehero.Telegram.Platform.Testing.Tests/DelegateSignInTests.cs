@@ -114,14 +114,55 @@ public sealed class DelegateSignInTests : IAsyncLifetime
         ShouldHaveFailed(back);
     }
 
+    [Fact]
+    public async Task AReturnPathWithLettersBeyondAscii_ShouldGoBackEscaped()
+    {
+        // Arrange
+        var (cookie, state) = await _gym.StartAsync("/exercise/Жим?q=ü#top");
+
+        // Act
+        using var back = await _gym.CallbackAsync(cookie, state, _hub.IssueSignInCode(Nick, state));
+
+        // Assert: a Location must be ASCII, or Kestrel answers 500 after the code was spent.
+        back.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        back.Headers.Location!.OriginalString.Should().Be("/exercise/%D0%96%D0%B8%D0%BC?q=%C3%BC#top");
+    }
+
+    [Fact]
+    public async Task AFullLog_ShouldHoldNoCodeAndNoState()
+    {
+        // Arrange
+        var logs = new LogLines();
+        await using var gym = await Gym.StartAsync(_hub, logs);
+        var (cookie, state) = await gym.StartAsync("/week");
+        var code = _hub.IssueSignInCode(Nick, state);
+
+        // Act
+        using var back = await gym.CallbackAsync(cookie, state, code);
+
+        // Assert
+        back.Headers.Location!.OriginalString.Should().Be("/week");
+        logs.Lines.Should().Contain(line => line.Contains("signed in", StringComparison.Ordinal));
+        logs.Lines.Should().NotContain(line => line.Contains(code, StringComparison.Ordinal));
+        logs.Lines.Should().NotContain(line => line.Contains(state, StringComparison.Ordinal));
+    }
+
     [Theory]
-    [InlineData("same-site", "iframe", HttpStatusCode.OK)]
-    [InlineData("same-origin", "iframe", HttpStatusCode.OK)]
-    [InlineData("cross-site", "iframe", HttpStatusCode.Forbidden)]
-    [InlineData("none", "iframe", HttpStatusCode.Forbidden)]
-    [InlineData(null, "iframe", HttpStatusCode.Forbidden)]
-    [InlineData("same-site", "document", HttpStatusCode.Forbidden)]
-    public async Task SignOut_ShouldTakeOnlyAFrameFromTheSameSite(string? site, string dest, HttpStatusCode expected)
+    [InlineData("same-site", "iframe", "https://family.test/", HttpStatusCode.OK)]
+    [InlineData("same-origin", "iframe", "https://family.test/", HttpStatusCode.OK)]
+    [InlineData(null, null, "https://family.test/", HttpStatusCode.OK)]
+    [InlineData("cross-site", "iframe", "https://family.test/", HttpStatusCode.Forbidden)]
+    [InlineData("none", "iframe", "https://family.test/", HttpStatusCode.Forbidden)]
+    [InlineData("same-site", "document", "https://family.test/", HttpStatusCode.Forbidden)]
+    [InlineData("same-site", "iframe", "https://evil.test/", HttpStatusCode.Forbidden)]
+    [InlineData("same-site", "iframe", null, HttpStatusCode.Forbidden)]
+    [InlineData(null, null, null, HttpStatusCode.Forbidden)]
+    public async Task SignOut_ShouldTakeOnlyTheDelegatesFrame(
+        string? site,
+        string? dest,
+        string? referer,
+        HttpStatusCode expected
+    )
     {
         // Arrange
         using var request = new HttpRequestMessage(HttpMethod.Get, DelegateSignIn.SignOutPath);
@@ -130,7 +171,15 @@ public sealed class DelegateSignInTests : IAsyncLifetime
             request.Headers.Add("Sec-Fetch-Site", site);
         }
 
-        request.Headers.Add("Sec-Fetch-Dest", dest);
+        if (dest is not null)
+        {
+            request.Headers.Add("Sec-Fetch-Dest", dest);
+        }
+
+        if (referer is not null)
+        {
+            request.Headers.Referrer = new Uri(referer);
+        }
 
         // Act
         using var response = await _gym.Client.SendAsync(request);
@@ -166,7 +215,7 @@ public sealed class DelegateSignInTests : IAsyncLifetime
 
         public int SignedOut { get; private set; }
 
-        public static async Task<Gym> StartAsync(FakeBotApi hub)
+        public static async Task<Gym> StartAsync(FakeBotApi hub, LogLines? logs = null)
         {
             var builder = WebApplication.CreateSlimBuilder();
             builder.WebHost.UseTestServer();
@@ -179,6 +228,21 @@ public sealed class DelegateSignInTests : IAsyncLifetime
                     ["DelegateSignIn:App"] = "gym",
                 }
             );
+            if (logs is not null)
+            {
+                // Everything from Trace up, ASP.NET Core's request lines asked for by name, as a debugging env would.
+                builder.Logging.AddProvider(logs);
+                builder.Configuration.AddInMemoryCollection(
+                    new Dictionary<string, string?>
+                    {
+                        ["Logging:LogLevel:Default"] = "Trace",
+                        ["Logging:LogLevel:Microsoft.AspNetCore"] = "Trace",
+                        ["Logging:LogLevel:Microsoft.AspNetCore.Hosting.Diagnostics"] = "Information",
+                        [$"Logging:{typeof(LogLines).FullName}:LogLevel:Default"] = "Trace",
+                    }
+                );
+            }
+
             builder.Services.AddSingleton<ITelegramBotClient>(hub.CreateClient());
             builder.Services.AddDelegateSignIn(builder.Configuration.GetSection("DelegateSignIn"));
             builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
@@ -253,6 +317,48 @@ public sealed class DelegateSignInTests : IAsyncLifetime
         {
             Client.Dispose();
             await _app.DisposeAsync();
+        }
+    }
+
+    private sealed class LogLines : ILoggerProvider
+    {
+        private readonly List<string> _lines = [];
+
+        public IReadOnlyList<string> Lines
+        {
+            get
+            {
+                lock (_lines)
+                {
+                    return [.. _lines];
+                }
+            }
+        }
+
+        public ILogger CreateLogger(string categoryName) => new Logger(this, categoryName);
+
+        public void Dispose() { }
+
+        private sealed class Logger(LogLines lines, string category) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(
+                LogLevel logLevel,
+                EventId eventId,
+                TState state,
+                Exception? exception,
+                Func<TState, Exception?, string> formatter
+            )
+            {
+                lock (lines._lines)
+                {
+                    lines._lines.Add($"{category}: {formatter(state, exception)} {exception}");
+                }
+            }
         }
     }
 }

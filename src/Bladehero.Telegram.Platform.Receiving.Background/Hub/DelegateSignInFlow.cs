@@ -140,8 +140,15 @@ internal sealed class DelegateSignInFlow(
     public async Task SignOutAsync(HttpContext http, Func<HttpContext, Task> signOut)
     {
         NoStore(http);
+        // A frame the delegate's page loaded: by Sec-Fetch-* when the browser sends them, and by the Referer always.
         var site = http.Request.Headers["Sec-Fetch-Site"].ToString();
-        if (site is not ("same-site" or "same-origin") || http.Request.Headers["Sec-Fetch-Dest"] != "iframe")
+        var framed = site switch
+        {
+            "" => true,
+            "same-site" or "same-origin" => http.Request.Headers["Sec-Fetch-Dest"] == "iframe",
+            _ => false,
+        };
+        if (!framed || !FromDelegate(http.Request, options.CurrentValue))
         {
             http.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
@@ -170,13 +177,35 @@ internal sealed class DelegateSignInFlow(
         }
 
         var path = resolved.AbsolutePath;
+        // The escaped form, as a Location header must be ASCII: "/exercise/Жим" goes back as "/exercise/%D0%96%D0%B8%D0%BC".
         return
             path.Equals("/login", StringComparison.OrdinalIgnoreCase)
             || path.StartsWith("/login/", StringComparison.OrdinalIgnoreCase)
             || path.Equals("/api", StringComparison.OrdinalIgnoreCase)
             || path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase)
             ? "/"
-            : wanted;
+            : resolved.GetComponents(UriComponents.PathAndQuery | UriComponents.Fragment, UriFormat.UriEscaped);
+    }
+
+    // Family's frames load the sign-out with referrerpolicy="strict-origin", so the Referer names the delegate's origin;
+    // it is the only proof a browser without Sec-Fetch-* gives, and it keeps sibling sites' frames out.
+    private static bool FromDelegate(HttpRequest request, DelegateSignInOptions settings)
+    {
+        if (!Uri.TryCreate(settings.Site, UriKind.Absolute, out var site))
+        {
+            return false;
+        }
+
+        var from =
+            request.Headers.Origin is [{ Length: > 0 } origin] && origin != "null"
+                ? origin
+                : request.Headers.Referer.ToString();
+        return Uri.TryCreate(from, UriKind.Absolute, out var url)
+            && string.Equals(
+                url.GetLeftPart(UriPartial.Authority),
+                site.GetLeftPart(UriPartial.Authority),
+                StringComparison.OrdinalIgnoreCase
+            );
     }
 
     private string? AppOf(DelegateSignInOptions settings) =>

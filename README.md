@@ -1710,10 +1710,15 @@ Both URLs blank is off (`DelegateSignInOptions.IsOn`); one alone stops the start
   redeems the code (`POST <Url>/internal/sso/redeem {code, state}` with the app's hub pass for `home`, no redirects, no
   proxy, 5 s), calls `signIn` with the person, and answers 302 to the return path. Any failure, an `error` from the
   delegate or `false` from `signIn` included, is 302 to `/login?family=failed`, which never starts the hop by itself.
-- `GET /api/auth/family/signout` takes only `Sec-Fetch-Site: same-site` or `same-origin` with `Sec-Fetch-Dest: iframe`
-  (else 403), calls `signOut` and answers 200 with an empty page: Family's «Выйти» loads it in a hidden frame.
+- `GET /api/auth/family/signout` takes only a `Referer` (or `Origin`) on the delegate's `Site` and, from a browser that
+  sends `Sec-Fetch-*`, `Sec-Fetch-Site: same-site` or `same-origin` with `Sec-Fetch-Dest: iframe` (else 403), calls
+  `signOut` and answers 200 with an empty page: Family's «Выйти» loads it in a hidden frame
+  (`referrerpolicy="strict-origin"`).
 
-Logs name the outcome, never a code or a state.
+The return path goes back escaped (`/exercise/%D0%96%D0%B8%D0%BC`), as a `Location` must be ASCII. Logs name the
+outcome, never a code or a state, and `AddDelegateSignIn` keeps ASP.NET Core's request lines
+(`Microsoft.AspNetCore.Hosting.Diagnostics`, which write the callback's URL with its code and state) at Warning,
+whatever the app's logging configuration says.
 
 **In component tests** `TelegramTestHost` sends the redeem to the fake: take the `state` from the start's redirect,
 then `Api.IssueSignInCode(person, state)` gives a code it redeems once, for that state, with the pass it grants the app
